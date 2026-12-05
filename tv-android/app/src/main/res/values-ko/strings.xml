@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_message">Vistaks에 연결할 수 없습니다</string>
+    <string name="error_hint">네트워크 연결을 확인한 후 다시 시도해 주세요</string>
+    <string name="retry">다시 시도</string>
+    <string name="render_loop_message">Vistaks가 계속 예기치 않게 종료됩니다</string>
+    <string name="render_loop_hint">‘다시 시도’를 누르면 홈에서 다시 시작합니다</string>
+    <string name="diagnostics">진단 기록</string>
+    <string name="diagnostics_notice">기술 정보만 포함하며 동영상 제목, 채널, URL, 계정, 파일 경로는 포함하지 않습니다</string>
+    <string name="diagnostics_events">최근 %1$d건 (전체 %2$d건)</string>
+    <string name="diagnostics_empty">아직 기록이 없습니다</string>
+    <string name="diagnostics_hint">위아래 키로 스크롤, 뒤로 키로 닫기</string>
+</resources>

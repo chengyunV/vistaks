@@ -6,4 +6,9 @@
     <string name="retry">重試</string>
     <string name="render_loop_message">Vistaks 一再意外關閉</string>
     <string name="render_loop_hint">按「重試」從首頁重新開始</string>
+    <string name="diagnostics">診斷紀錄</string>
+    <string name="diagnostics_notice">只含技術資訊，不含影片標題、頻道、網址、帳號或檔案路徑</string>
+    <string name="diagnostics_events">最近 %1$d 筆（共 %2$d 筆）</string>
+    <string name="diagnostics_empty">還沒有紀錄</string>
+    <string name="diagnostics_hint">上下鍵捲動，按返回鍵關閉</string>
 </resources>

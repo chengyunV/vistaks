@@ -32,6 +32,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.core.net.toUri
@@ -42,6 +44,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.vistaks.tv.diagnostics.DiagnosticCatalog
+import com.vistaks.tv.diagnostics.DiagnosticLog
+import com.vistaks.tv.diagnostics.DiagnosticScreenText
 import com.vistaks.tv.nativeplayer.NativePlayerHost
 import com.vistaks.tv.update.SelfUpdateHost
 import org.json.JSONObject
@@ -64,6 +69,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var errorView: View
     private lateinit var retryButton: Button
+    private lateinit var diagnosticsButton: Button
+    private lateinit var errorContent: View
+    private lateinit var diagnosticsPanel: View
+    private lateinit var diagnosticsScroll: ScrollView
 
     /**
      * The native player (ADR-0100). The class comes from the build flavor: `sideload` carries
@@ -190,6 +199,12 @@ class MainActivity : ComponentActivity() {
             error: WebResourceError,
         ) {
             if (request.isForMainFrame) {
+                // ADR-0105: the error code and whether the page was ours, never the URL.
+                val host = request.url.host?.lowercase()
+                DiagnosticLog.record(
+                    "error", "tv-shell", "page-error",
+                    mapOf("errorCode" to error.errorCode, "vistaksHost" to (host == PROD_HOST || host?.endsWith(".$PROD_HOST") == true)),
+                )
                 showError(request.url.toString(), if (BuildConfig.DEBUG) "${error.errorCode} ${error.description}" else null)
             }
         }
@@ -223,7 +238,14 @@ class MainActivity : ComponentActivity() {
                 val now = SystemClock.elapsedRealtime()
                 rendererDeaths.addLast(now)
                 while (rendererDeaths.isNotEmpty() && now - rendererDeaths.first() > RENDER_LOOP_WINDOW_MS) rendererDeaths.removeFirst()
+            }
+            DiagnosticLog.record(
+                if (planned) "info" else "warn", "tv-shell", "render-gone",
+                mapOf("didCrash" to detail.didCrash(), "planned" to planned, "deaths" to rendererDeaths.size),
+            )
+            if (!planned) {
                 if (rendererDeaths.size > RENDER_LOOP_LIMIT) {
+                    DiagnosticLog.record("error", "tv-shell", "render-loop", mapOf("deaths" to rendererDeaths.size))
                     // A page that dies again and again is not resumed: the native error screen,
                     // and 重試 starts over from Home.
                     rebuildWebView(LAUNCH, load = false)
@@ -239,6 +261,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        // ADR-0105: the shell's diagnostic log (its own background thread; the files are read there).
+        DiagnosticLog.init(this)
+        DiagnosticLog.record("info", "boot", "app.start")
 
         nativePlayer = NativePlayerHost(
             this,
@@ -253,15 +278,21 @@ class MainActivity : ComponentActivity() {
             window.setFormat(PixelFormat.TRANSLUCENT)
         }
         nativePlayer.attach(findViewById(R.id.root))
+        DiagnosticLog.putEnvironment("nativePlayerVersion", nativePlayer.version())
         selfUpdate = SelfUpdateHost(this) { event, json -> sendNative(event, json) }
 
         errorView = findViewById(R.id.error_view)
         retryButton = findViewById(R.id.retry_button)
+        diagnosticsButton = findViewById(R.id.diagnostics_button)
+        errorContent = findViewById(R.id.error_content)
+        diagnosticsPanel = findViewById(R.id.diagnostics_panel)
+        diagnosticsScroll = findViewById(R.id.diagnostics_scroll)
 
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         installWebView(findViewById(R.id.web_view))
 
         retryButton.setOnClickListener { retry() }
+        diagnosticsButton.setOnClickListener { showDiagnostics() }
 
         onBackPressedDispatcher.addCallback(this) { handleBack() }
 
@@ -454,6 +485,10 @@ class MainActivity : ComponentActivity() {
             chromeClient.onHideCustomView()
             return
         }
+        if (diagnosticsPanel.isVisible) {
+            hideDiagnostics()
+            return
+        }
         if (webViewDestroyed || errorView.isVisible) {
             moveTaskToBack(true)
             return
@@ -585,14 +620,42 @@ class MainActivity : ComponentActivity() {
         findViewById<android.widget.TextView>(R.id.error_hint).text = hint
         failedUrl = url
         webView.visibility = View.INVISIBLE
+        hideDiagnostics(focus = false)
         errorView.visibility = View.VISIBLE
         retryButton.requestFocus()
+    }
+
+    /**
+     * ADR-0105 §F: the shell's own diagnostic log on the native error screen (the page is not there to show it):
+     * the environment summary and the newest events, a monospace text the D-pad scrolls; Back closes it.
+     */
+    private fun showDiagnostics() {
+        val events = DiagnosticLog.latest(DiagnosticCatalog.TV_SHELL_ERROR_SCREEN_EVENTS)
+        findViewById<TextView>(R.id.diagnostics_text).text = DiagnosticScreenText.render(
+            environment = DiagnosticLog.environmentEntries(),
+            events = events,
+            notice = getString(R.string.diagnostics_notice),
+            eventsHeader = getString(R.string.diagnostics_events, events.size, DiagnosticLog.size()),
+            empty = getString(R.string.diagnostics_empty),
+        )
+        errorContent.visibility = View.GONE
+        diagnosticsPanel.visibility = View.VISIBLE
+        diagnosticsScroll.scrollTo(0, 0)
+        diagnosticsScroll.requestFocus()
+    }
+
+    private fun hideDiagnostics(focus: Boolean = true) {
+        if (!diagnosticsPanel.isVisible) return
+        diagnosticsPanel.visibility = View.GONE
+        errorContent.visibility = View.VISIBLE
+        if (focus) diagnosticsButton.requestFocus()
     }
 
     private fun retry() {
         val target = failedUrl ?: BuildConfig.TV_URL
         failedUrl = null
         rendererDeaths.clear()
+        hideDiagnostics(focus = false)
         errorView.visibility = View.GONE
         webView.visibility = View.VISIBLE
         launchReason = LAUNCH
@@ -666,7 +729,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { requestRecycle() }
         }
 
-        /** 0: no native player, the page plays YouTube in an iframe (play); 1: sideload (ADR-0100 §3). */
+        /** 0: no native player, the page plays YouTube in an iframe (play); 1: sideload (ADR-0100 §3); 2: sideload with nativePreload (ADR-0117 §3). */
         @JavascriptInterface
         fun nativePlayerVersion(): Int = nativePlayer.version()
 
@@ -683,6 +746,13 @@ class MainActivity : ComponentActivity() {
          */
         @JavascriptInterface
         fun nativeLoad(json: String) = nativePlayer.load(json)
+
+        /**
+         * `{ videoId, maxHeight, maxFps, hdr }` of the video that plays next (ADR-0117 §3): its
+         * streams are looked up ahead; nothing is decoded or buffered. Since nativePlayerVersion 2.
+         */
+        @JavascriptInterface
+        fun nativePreload(json: String) = nativePlayer.preload(json)
 
         /** `{ cmd, value }`: play, pause, seek (s), rate, mute, unmute, volume (0–100), captions (1/0, bool, or a language tag), stop. */
         @JavascriptInterface
@@ -715,6 +785,17 @@ class MainActivity : ComponentActivity() {
          */
         @JavascriptInterface
         fun licenseInfo(): String = nativePlayer.licenseInfo()
+
+        /**
+         * ADR-0105 §F, docs/spec/shell-bridge-contract.md §6: the shell's environment summary, a JSON object of
+         * catalog `tvShellEnvironmentKeys` only (no serial, no account, no user-set device name). A snapshot read.
+         */
+        @JavascriptInterface
+        fun diagnosticEnvironment(): String = DiagnosticLog.environmentJson()
+
+        /** The shell's sanitized events with seq above [seq], oldest first, at most 200, as a JSON array; 0 = all. */
+        @JavascriptInterface
+        fun diagnosticsSince(seq: Long): String = DiagnosticLog.sinceJson(seq)
     }
 
     /** The WebView's own Chrome version under a desktop Linux Chrome UA, with the shell's marker kept. */

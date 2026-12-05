@@ -1,8 +1,13 @@
-# Keep the JS bridge methods reachable from the page (window.VistaksTvHost.*).
+# Keep the JS bridge methods reachable from the page (window.VistaksTvHost.*), the diagnostic log's
+# diagnosticEnvironment() / diagnosticsSince(seq) included (ADR-0105).
 -keepclassmembers class com.vistaks.tv.MainActivity$TvHostBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
 -keepattributes JavascriptInterface
+# The diagnostic log's stack frames (ADR-0105 §D): keep the .kt file names and the line tables, so an exported
+# frame reads `NativePlayerHost.kt:1234 N.a` (class and method names stay obfuscated; retrace them with the
+# release's mapping.txt) instead of a frame with no file that the sanitizer would drop.
+-keepattributes SourceFile,LineNumberTable
 # The self-update's bridge (window.VistaksTvUpdate; sideload flavor only, inert in play).
 -keepclassmembers class com.vistaks.tv.update.SelfUpdateHost$Bridge {
     @android.webkit.JavascriptInterface <methods>;

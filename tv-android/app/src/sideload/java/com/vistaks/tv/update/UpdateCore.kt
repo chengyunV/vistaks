@@ -37,6 +37,21 @@ enum class UpdateFailure(val wire: String) {
 
 class UpdateException(val failure: UpdateFailure, message: String) : IOException(message)
 
+/**
+ * The quiet manifest check's failure as the diagnostic log records it (ADR-0105, catalog `update.failure` /
+ * `httpStatus`): an answer with a status other than 200 (a 404 before the channel has a manifest, say) is `failed`
+ * with that [httpStatus]; a transport error (no network, a timeout, DNS) is `network`; anything else — no body, a
+ * manifest too large, an unexpected exception — is `failed`. Never the host, the URL or the message.
+ */
+object UpdateCheckFailure {
+    fun of(error: Throwable, httpStatus: Int?): Map<String, Any> = when {
+        httpStatus != null && httpStatus != 200 -> mapOf("failure" to "failed", "httpStatus" to httpStatus)
+        error is UpdateException -> mapOf("failure" to "failed")
+        error is IOException -> mapOf("failure" to UpdateFailure.NETWORK.wire)
+        else -> mapOf("failure" to "failed")
+    }
+}
+
 /** `sideload.json`, schema 1: `{ schema, versionName, versionCode, apk: { url, sha256, sizeBytes }, publishedAt, sourceUrl, notes? }`. */
 data class UpdateManifest(
     val versionName: String,

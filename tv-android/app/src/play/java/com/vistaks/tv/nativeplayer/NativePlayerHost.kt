@@ -20,6 +20,9 @@ class NativePlayerHost(
     /** 0: no native player, the page keeps the iframe path. */
     fun version(): Int = 0
 
+    /** ADR-0117 §3: nothing to look up ahead here (same place as in the sideload host: one signature). */
+    fun preload(json: String) {}
+
     fun attach(root: FrameLayout) {}
 
     fun load(json: String) {}

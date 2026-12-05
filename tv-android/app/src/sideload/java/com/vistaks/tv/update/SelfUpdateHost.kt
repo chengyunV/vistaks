@@ -20,6 +20,7 @@ import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.vistaks.tv.BuildConfig
+import com.vistaks.tv.diagnostics.DiagnosticLog
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -124,9 +125,11 @@ class SelfUpdateHost(
             update { UpdateMachine.onManifest(it, manifest, installed) }
             return
         }
+        var httpStatus: Int? = null
         val body = try {
             val request = Request.Builder().url(manifestUrl).header("Cache-Control", "no-cache").header("Accept", "application/json").build()
             http.newCall(request).execute().use { response ->
+                httpStatus = response.code
                 if (response.code != 200) throw UpdateException(UpdateFailure.NETWORK, "HTTP ${response.code}")
                 val source = response.body ?: throw UpdateException(UpdateFailure.NETWORK, "no body")
                 val bytes = source.byteStream().readNBytesCompat(UpdateManifest.MAX_MANIFEST_BYTES + 1)
@@ -136,12 +139,18 @@ class SelfUpdateHost(
         } catch (e: Exception) {
             // Quiet: no network, no manifest yet (404), anything. The next launch tries again.
             Log.i(TAG, "check failed on ${hostOf(manifestUrl)}: ${e.message}")
+            // ADR-0105: the failure's class and an HTTP status only (never the channel's host or URL).
+            DiagnosticLog.record(
+                "warn", "update", "failed",
+                UpdateCheckFailure.of(e, httpStatus) + mapOf("phase" to current().phase.wire, "automatic" to true),
+            )
             return
         }
         val manifest = try {
             UpdateManifest.parseOrThrow(body, manifestUrl)
         } catch (e: Exception) {
             Log.w(TAG, "manifest refused: ${e.message}")
+            DiagnosticLog.record("warn", "update", "manifest-refused", mapOf("phase" to current().phase.wire, "automatic" to true))
             null
         }
         prefs.edit().putLong(KEY_LAST_CHECK, now).putString(KEY_MANIFEST, if (manifest != null) body else null).apply()
@@ -162,7 +171,8 @@ class SelfUpdateHost(
             // one; without one, go on and let the installer ask.
             val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
             if (settings.resolveActivity(activity.packageManager) != null) {
-                update { UpdateMachine.onFailure(it, UpdateFailure.PERMISSION) }
+                // Through fail(): the page leaves update failures to a shell with its own log (ADR-0105).
+                fail(UpdateFailure.PERMISSION, "unknown sources off")
                 main.post {
                     try { activity.startActivity(settings) } catch (_: ActivityNotFoundException) {}
                 }
@@ -350,6 +360,11 @@ class SelfUpdateHost(
 
     private fun fail(failure: UpdateFailure, detail: String) {
         Log.w(TAG, "update failed: ${failure.wire} ($detail)")
+        // ADR-0105: the wire value and the phase it failed in; the detail stays in logcat.
+        DiagnosticLog.record(
+            if (failure == UpdateFailure.CANCELLED) "info" else "error", "update", "failed",
+            mapOf("failure" to failure.wire, "phase" to current().phase.wire),
+        )
         update { UpdateMachine.onFailure(it, failure) }
     }
 

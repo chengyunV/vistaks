@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import com.vistaks.tv.diagnostics.DiagnosticLog
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -80,6 +81,7 @@ internal class DisplayModeMatcher(private val activity: Activity) {
                 val waited = SystemClock.elapsedRealtime() - pendingSince
                 pendingModeId = 0
                 Log.i(TAG, "display mode switch landed on $now after $waited ms")
+                record("info", "landed", now, waited)
                 onSwitched?.invoke(now, waited)
             }
             if (requestedModeId == 0 && pendingModeId == 0) stopListening()
@@ -112,7 +114,10 @@ internal class DisplayModeMatcher(private val activity: Activity) {
         val target = targetOf(modes, currentMode)
         Log.i(TAG, "$videoId: match ${"%.3f".format(fps)} fps; current $currentMode, heading to $target, baseline ${baseline ?: "none"}; supported [${modes.joinToString()}]")
         when (val decision = decide(modes, baseline, target, requestedModeId, fps)) {
-            Decision.Keep -> Log.i(TAG, "$videoId: mode $target already fits ${"%.3f".format(fps)} fps (or nothing to take back); no switch")
+            Decision.Keep -> {
+                record("info", "kept", target)
+                Log.i(TAG, "$videoId: mode $target already fits ${"%.3f".format(fps)} fps (or nothing to take back); no switch")
+            }
             Decision.Restore -> {
                 Log.i(TAG, "$videoId: ${if (fps > 0f && fps.isFinite()) "the TV's own mode fits ${"%.3f".format(fps)} fps, or none does" else "frame rate unknown ($fps)"}; taking the request for id=$requestedModeId back")
                 restoreMode("$videoId: the request does not fit")
@@ -187,6 +192,7 @@ internal class DisplayModeMatcher(private val activity: Activity) {
         requestedModeId = 0
         setPreferredMode(0)
         Log.i(TAG, "display mode restored ($reason): $before -> preferredDisplayModeId=0 (baseline was $baseline)")
+        record("info", "restored", baseline ?: before)
         // The system goes back to the TV's own mode (the baseline): a switch to wait for unless
         // the display still shows it (a request that never landed).
         val base = baseline
@@ -208,6 +214,7 @@ internal class DisplayModeMatcher(private val activity: Activity) {
             Log.i(TAG, "surface frame rate ${"%.3f".format(surfaceRate)} (FIXED_SOURCE, CHANGE_FRAME_RATE_ALWAYS) ($why)")
         } catch (e: Exception) {
             Log.w(TAG, "surface frame rate ${"%.3f".format(surfaceRate)} refused: ${e.message}")
+            DiagnosticLog.record("warn", "tv-shell", "display-mode", mapOf("modeResult" to "refused", "fps" to Math.round(surfaceRate * 1000.0) / 1000.0))
         }
     }
 
@@ -229,6 +236,19 @@ internal class DisplayModeMatcher(private val activity: Activity) {
         if (!listening) return
         listening = false
         displayManager.unregisterDisplayListener(listener)
+    }
+
+    /** ADR-0105: a switch's outcome in the diagnostic log (the mode's size and rate, how long the display took). */
+    private fun record(level: String, result: String, mode: ModeInfo?, waitedMs: Long? = null) {
+        val data = LinkedHashMap<String, Any?>()
+        data["modeResult"] = result
+        if (waitedMs != null) data["waitedMs"] = waitedMs
+        if (mode != null) {
+            data["width"] = mode.width
+            data["height"] = mode.height
+            data["refreshRate"] = Math.round(mode.refreshRate * 1000.0) / 1000.0
+        }
+        DiagnosticLog.record(level, "tv-shell", "display-mode", data)
     }
 
     @Suppress("DEPRECATION") // defaultDisplay below API 30.

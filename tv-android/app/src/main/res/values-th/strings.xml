@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_message">เชื่อมต่อกับ Vistaks ไม่ได้</string>
+    <string name="error_hint">โปรดตรวจสอบการเชื่อมต่อเครือข่ายแล้วลองอีกครั้ง</string>
+    <string name="retry">ลองอีกครั้ง</string>
+    <string name="render_loop_message">Vistaks ปิดตัวลงโดยไม่คาดคิดซ้ำหลายครั้ง</string>
+    <string name="render_loop_hint">กด “ลองอีกครั้ง” เพื่อเริ่มใหม่จากหน้าแรก</string>
+    <string name="diagnostics">บันทึกการวินิจฉัย</string>
+    <string name="diagnostics_notice">มีเฉพาะข้อมูลทางเทคนิค ไม่มีชื่อวิดีโอ ช่อง URL บัญชี หรือเส้นทางไฟล์</string>
+    <string name="diagnostics_events">ล่าสุด %1$d จาก %2$d รายการ</string>
+    <string name="diagnostics_empty">ยังไม่มีบันทึก</string>
+    <string name="diagnostics_hint">กดขึ้นลงเพื่อเลื่อน กดย้อนกลับเพื่อปิด</string>
+</resources>

@@ -48,6 +48,7 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.SubtitleView
 import com.vistaks.tv.R
+import com.vistaks.tv.diagnostics.DiagnosticLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.LinkedBlockingQueue
@@ -136,6 +137,16 @@ class NativePlayerHost(
         Thread(task, "VistaksNative-resolve").apply { isDaemon = true }
     }
     private val resolver = StreamResolver()
+
+    /**
+     * The lookup ahead (ADR-0117 §3) has its own thread, at the lowest priority: it never sits in
+     * front of a load on [worker], and a load of the same video waits for it inside the resolver
+     * rather than asking twice. Only the newest request is wanted ([preloadGeneration]).
+     */
+    private val preloader = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
+        Thread(task, "VistaksNative-preload").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+    private val preloadGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private val dashDataSource = YoutubeDataSource.Factory(rangeParameter = true)
     private val progressiveDataSource = YoutubeDataSource.Factory(rangeParameter = false)
 
@@ -437,7 +448,10 @@ class NativePlayerHost(
         startPlayback(p)
     }
     private val modeSettled = Runnable { endModeWait("settled $MODE_SETTLE_MS ms after the switch landed") }
-    private val modeWaitTimeout = Runnable { endModeWait("no switch reported within $MODE_WAIT_MAX_MS ms; going on") }
+    private val modeWaitTimeout = Runnable {
+        DiagnosticLog.record("warn", "tv-shell", "display-mode", mapOf("modeResult" to "timeout", "waitedMs" to SystemClock.elapsedRealtime() - modeWaitSince))
+        endModeWait("no switch reported within $MODE_WAIT_MAX_MS ms; going on")
+    }
 
     /** S3: the display reached the mode a switch asked for; the start waits [MODE_SETTLE_MS] more (vsync settles). */
     private fun onDisplayModeLanded(mode: DisplayModeMatcher.ModeInfo, waited: Long) {
@@ -485,12 +499,43 @@ class NativePlayerHost(
         main.removeCallbacks(modeWaitTimeout)
     }
 
-    /** 1: the native player is here (ADR-0100 §3). */
-    fun version(): Int = 1
+    /** 1: the native player is here (ADR-0100 §3). 2: it also takes nativePreload (ADR-0117 §3). */
+    fun version(): Int = 2
+
+    /**
+     * `{ videoId, maxHeight, maxFps, hdr }` of the video that plays next: its streams are looked up
+     * now and kept in the resolver's cache (a record of addresses, until they expire), so its own
+     * nativeLoad starts from the answer. No player, no decoder and no buffer is made here. A failed
+     * lookup says nothing: the video's own load will fail the same way and say it then.
+     */
+    fun preload(json: String) {
+        val next = LoadRequest.parse(json) ?: return
+        val gen = preloadGeneration.incrementAndGet()
+        main.post {
+            val hdr10 = displayHdr10()
+            preloader.execute {
+                val stale = { gen != preloadGeneration.get() }
+                if (stale()) return@execute
+                try {
+                    val result = resolver.resolve(next, hdr10, stale)
+                    Log.i(TAG, "${next.videoId}: looked up ahead, itag ${result.video.itag}+${result.audio.itag}")
+                } catch (_: StaleResolveException) {
+                    Log.i(TAG, "${next.videoId}: lookup ahead superseded; dropped")
+                } catch (e: ResolveException) {
+                    Log.i(TAG, "${next.videoId}: lookup ahead found nothing (${e.code}); its own load will say so")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "${next.videoId}: lookup ahead failed", t)
+                }
+            }
+        }
+    }
 
     fun attach(root: FrameLayout) {
         this.root = root
         Log.i(TAG, "composer: hardware=${Build.HARDWARE} board=${Build.BOARD} platform=${systemProperty("ro.board.platform")} -> ${if (tegraComposer) "Tegra: a scaled crop with a left or top offset is composed on the GPU" else "overlay for every placement"}")
+        // ADR-0105: the ComposerQuirks decision, in the environment summary and once in the log.
+        DiagnosticLog.putEnvironment("tegraComposer", tegraComposer)
+        DiagnosticLog.record("info", "tv-shell", "composer", mapOf("tegra" to tegraComposer, "composition" to if (tegraComposer) "gpu" else "overlay"))
         val view = SurfaceView(activity).apply {
             id = R.id.native_surface
             visibility = View.GONE
@@ -642,6 +687,8 @@ class NativePlayerHost(
     }
 
     fun release() {
+        // The player is going: a lookup ahead still waiting is for a video nobody will play here.
+        preloadGeneration.incrementAndGet()
         runOnMain { forget() }
     }
 
@@ -842,9 +889,17 @@ class NativePlayerHost(
                 Log.i(TAG, "${next.videoId}: superseded during extraction; dropped")
             } catch (e: ResolveException) {
                 Log.w(TAG, "${next.videoId}: ${e.code}: ${e.message}")
+                // ADR-0105: the code only; NewPipe's messages can quote the video's own text.
+                DiagnosticLog.record("warn", "native-player", "extraction", mapOf("fallbackCode" to e.code, "hdrRequested" to next.hdr), videoProvider = "youtube")
                 main.post { if (gen == generation) fail(e.code, e.message ?: e.code) }
             } catch (t: Throwable) {
                 Log.e(TAG, "${next.videoId}: resolve failed", t)
+                DiagnosticLog.record(
+                    "error", "native-player", "extraction",
+                    mapOf("fallbackCode" to "extraction", "exception" to DiagnosticLog.choice("native-player", "exception", t.javaClass.simpleName), "hdrRequested" to next.hdr),
+                    videoProvider = "youtube",
+                    stackOf = t,
+                )
                 main.post { if (gen == generation) fail("extraction", "${t.javaClass.simpleName}: ${t.message}") }
             }
         }
@@ -1370,6 +1425,7 @@ class NativePlayerHost(
         // the page to fall back to the iframe from where it was.
         val videoId = request?.videoId.orEmpty()
         val position = player?.currentPosition?.coerceAtLeast(0)?.div(1000.0) ?: stateSnapshot.currentTime
+        recordFallback(code)
         releasePlayer()
         request = null
         emitState(STATE_UNSTARTED, force = true)
@@ -1383,6 +1439,17 @@ class NativePlayerHost(
                 .put("currentTime", position)
                 .toString(),
         )
+    }
+
+    /** ADR-0105: the fallback the page is about to hear, as a code (`http-NNN` as http + httpStatus); no message, no id. */
+    private fun recordFallback(code: String) {
+        val data = LinkedHashMap<String, Any?>()
+        val status = if (code.startsWith("http-")) code.removePrefix("http-").toIntOrNull() else null
+        data["fallbackCode"] = if (status != null) "http" else code
+        if (status != null) data["httpStatus"] = status
+        data["firstFrame"] = firstFrame
+        request?.let { data["hdrRequested"] = it.hdr }
+        DiagnosticLog.record("error", "native-player", "fallback", data, videoProvider = "youtube")
     }
 
     private fun applyOverlay(on: Boolean) {
@@ -1481,6 +1548,7 @@ class NativePlayerHost(
             if (http?.responseCode == 403 && next != null && !reResolved) {
                 // §2: an expired or refused URL; resolve once more from where we are.
                 Log.w(TAG, "${next.videoId}: HTTP 403, re-resolving once")
+                DiagnosticLog.record("warn", "native-player", "re-resolve", mapOf("reason" to "http-403", "httpStatus" to 403, "firstFrame" to firstFrame), videoProvider = "youtube")
                 reResolved = true
                 val position = player?.currentPosition ?: (next.startSeconds * 1000).toLong()
                 player?.stop()
@@ -1495,6 +1563,11 @@ class NativePlayerHost(
             if (http == null && !firstFrame && next != null && !reResolved
                 && resolved?.video?.source == StreamResolver.SOURCE_PLAYER_RESPONSE) {
                 Log.w(TAG, "${next.videoId}: decoder refused the HDR track (${error.errorCodeName}); re-resolving without HDR")
+                DiagnosticLog.record(
+                    "warn", "native-player", "re-resolve",
+                    mapOf("reason" to "hdr", "errorCodeName" to DiagnosticLog.choice("native-player", "errorCodeName", error.errorCodeName), "hdr" to true),
+                    videoProvider = "youtube",
+                )
                 reResolved = true
                 resolver.markHdrFailed(next.videoId)
                 val position = player?.currentPosition ?: (next.startSeconds * 1000).toLong()
@@ -1510,6 +1583,18 @@ class NativePlayerHost(
                 else -> "playback"
             }
             Log.w(TAG, "${next?.videoId}: player error $code (${error.errorCodeName})", error)
+            if (http == null) {
+                DiagnosticLog.record(
+                    "error", "native-player", "decoder",
+                    mapOf(
+                        "errorCodeName" to DiagnosticLog.choice("native-player", "errorCodeName", error.errorCodeName),
+                        "firstFrame" to firstFrame,
+                        "hdrRequested" to next?.hdr,
+                    ),
+                    videoProvider = "youtube",
+                    stackOf = error,
+                )
+            }
             fail(code, "${error.errorCodeName}: ${error.message}")
         }
     }
@@ -1895,6 +1980,7 @@ class NativePlayerHost(
                 gpuUnavailable = true
                 lastPlacement = null
                 Log.w(TAG, "GPU composition unavailable: contained instead of a scaled offset crop")
+                DiagnosticLog.record("warn", "tv-shell", "composer", mapOf("tegra" to tegraComposer, "composition" to "contain"))
                 placeVideoLayer(px, py, pw, ph, cw, ch, density)
                 return
             }

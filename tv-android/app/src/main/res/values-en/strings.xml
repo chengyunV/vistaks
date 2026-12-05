@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_message">Can\'t connect to Vistaks</string>
+    <string name="error_hint">Check your network connection and try again</string>
+    <string name="retry">Retry</string>
+    <string name="render_loop_message">Vistaks keeps closing unexpectedly</string>
+    <string name="render_loop_hint">Press Retry to start over from Home</string>
+    <string name="diagnostics">Diagnostic log</string>
+    <string name="diagnostics_notice">Technical information only: no video titles, channels, URLs, accounts or file paths</string>
+    <string name="diagnostics_events">Latest events: %1$d / %2$d</string>
+    <string name="diagnostics_empty">No events yet</string>
+    <string name="diagnostics_hint">Up and down to scroll, Back to close</string>
+</resources>

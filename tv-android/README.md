@@ -6,7 +6,8 @@
 - D-pad／返回鍵／媒體鍵處理（返回與媒體鍵轉給網頁）
 - iframe 全螢幕影片支援（`onShowCustomView` / `onHideCustomView`）
 - JS 橋接 `VistaksTvHost`
-- 無法連線時的原生重試畫面
+- 無法連線時的原生重試畫面，旁邊的「診斷紀錄」顯示殼自己的診斷紀錄（可用 D-pad 捲動的等寬字）
+- 殼的診斷紀錄（`app/src/main/java/com/vistaks/tv/diagnostics/`）：只記代碼、列舉值、數字與布林（不記影片 id、網址、路徑、例外訊息、序號或帳號），記憶體環 200 筆加 `filesDir/diagnostics.jsonl`（128 KB 輪替、保留 2 份），全部在一條背景執行緒寫；網頁經 `VistaksTvHost.diagnosticEnvironment()`、`diagnosticsSince(seq)` 讀取。可記錄的欄位清單 `DiagnosticCatalog.kt` 是產生出來的檔案，不要手改
 - 沉浸模式（隱藏系統列）
 - 螢幕常亮租約：只在網頁說「正在播」時常亮，網頁每 4 分鐘續租，沒人續租的租約 10 分鐘後自動失效
 - 生命週期轉給網頁（pause / resume / trim），背景時暫停所有 WebView 計時器
@@ -16,7 +17,7 @@
 | 項目 | 值 |
 | --- | --- |
 | applicationId | `com.vistaks.tv` |
-| versionCode / versionName | release：建置當下的 UTC 分鐘數（見「上架 Play 內部測試」），debug：`1`；versionName 兩者都是 `app/build.gradle.kts` 的值（目前 `0.2.0`） |
+| versionCode / versionName | release：建置當下的 UTC 分鐘數（見「上架 Play 內部測試」），debug：`1`；versionName 兩者都是 `app/build.gradle.kts` 的值（目前 `0.2.1`） |
 | minSdk / targetSdk / compileSdk | 26 / 36 / 36 |
 | 工具鏈 | Gradle 8.14.3、AGP 8.11.0、Kotlin 2.0.21、JDK 17+（Android Studio 內建 JBR 21 可用） |
 | 相依 | 共用：`androidx.core:core-ktx`、`androidx.activity:activity-ktx`、`androidx.webkit:webkit`、`desugar_jdk_libs_nio`（無 Compose、無 Leanback 函式庫）；只有 `sideload`：Media3（exoplayer、exoplayer-dash、ui）、OkHttp、NewPipeExtractor（JitPack） |
@@ -115,7 +116,7 @@ Play Console › VistaksTV › 測試 › 內部測試 › 建立新版本 › �
 - 同一分鐘內建置兩次會得到同一個值，Play 會拒收重複的 versionCode：隔一分鐘再建即可。
 - debug 固定 `1`（避免每分鐘讓增量建置失效）。
 - 緊急覆寫（例如電腦時鐘錯了）：`.\gradlew.bat bundlePlayRelease -PvistaksTvVersionCode=<1–2100000000>`，必須大於 Play 上已有的最大值。
-- `versionName` 手動在 `app/build.gradle.kts` 改（目前 `0.2.0`），給人看，也是原始碼包與側載版檔名用的版本。側載版的自動更新只比較 `versionCode`。原生殼有變動才需要重傳 AAB；介面更新走網站部署。
+- `versionName` 手動在 `app/build.gradle.kts` 改（目前 `0.2.1`），給人看，也是原始碼包與側載版檔名用的版本。側載版的自動更新只比較 `versionCode`。原生殼有變動才需要重傳 AAB；介面更新走網站部署。
 
 ## 自動更新（只有 `sideload` 版）
 
@@ -188,6 +189,8 @@ debug 版可用 Chrome 的 `chrome://inspect` 遠端偵錯 WebView（`setWebCont
 | `launchReason()` | `"launch"` / `"render-gone"` / `"recycle"` | 這次頁面載入的原因；回答一次之後變回 `"launch"`。`render-gone`＝系統殺掉 renderer 後重建的 WebView，`recycle`＝網頁要求的計畫性回收；這兩種網頁會接著播上次的工作階段，`launch`（從啟動器開啟、重試）回首頁 |
 | `recycle()` | — | 計畫性回收：結束目前的 renderer（`WebViewRenderProcess.terminate`，不支援時直接換一個新 WebView），新的 WebView 以 `launchReason() == "recycle"` 載入頁面 |
 | `nativePlayerVersion()` | 整數 | 原生播放器的版本（ADR-0100）。`sideload` 版回 `1`，`play` 版回 `0`（網頁用 iframe 播 YouTube）。沒有這個方法的舊 APK 視同 `0` |
+| `diagnosticEnvironment()` | JSON 物件字串 | 殼的環境摘要（0.2.1 起）：`shellVersion`、`shellFlavor`、`nativePlayerVersion`、`model`、`manufacturer`、`android`、`sdk`、`hardware`、`board`、`tegraComposer`（`sideload`）、`webView`、`hdr10`、`hdrTypes`、`displayModes`；沒有序號、Android ID、帳號或使用者自取的裝置名稱。讀不到的 key 省略 |
+| `diagnosticsSince(seq)` | JSON 陣列字串 | 殼的診斷紀錄中 `seq` 大於參數的事件，舊的在前，最多 200 筆；`0` 拿全部。每筆都已淨化、`env` 一律 `tv-shell`。同一事件在 60 秒內重複時只有一筆，`seq` 不變、`count` 增加 |
 
 重建的 WebView 插在 `error_view` 正下方（`root.indexOfChild(errorView)`），不是 index 0：原生播放器的 SurfaceView 會放在 index 0，WebView 必須留在它上面。
 

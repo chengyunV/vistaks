@@ -145,7 +145,7 @@ android {
         targetSdk = 36
         // Debug default; release variants get releaseVersionCode (see androidComponents below).
         versionCode = versionCodeOverride ?: 1
-        versionName = "0.2.0"
+        versionName = "0.2.1"
     }
 
     signingConfigs {

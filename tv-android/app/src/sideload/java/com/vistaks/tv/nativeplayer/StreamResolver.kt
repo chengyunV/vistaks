@@ -194,6 +194,9 @@ internal class StreamResolver {
 
     private val capture = PlayerResponseCapture.instance
 
+    /** One lookup per key at a time (ADR-0117 §3): a lookup ahead and the video's own load share it. */
+    private val inFlight = KeyedLocks()
+
     /**
      * The host's 403 path (one fresh resolve per load) calls this before resolving again. When the
      * refused track was an HDR one added from the player answer, the retry goes without HDR: an
@@ -224,21 +227,30 @@ internal class StreamResolver {
         check(Looper.myLooper() != Looper.getMainLooper()) { "StreamResolver.resolve on the main thread" }
         val allowHdr = request.hdr && displayHdr10 && !hdrFailed(request.videoId)
         val key = "${request.videoId}|${request.maxHeight}|${request.maxFps}|$allowHdr"
-        synchronized(cache) {
-            val hit = cache[key]
-            if (hit != null && SystemClock.elapsedRealtime() < hit.usableUntil) {
-                Log.i(TAG, "${request.videoId}: cached itag ${hit.video.itag}+${hit.audio.itag}")
-                noteChoice(hit)
-                return hit
+        cached(key, request)?.let { return it }
+        // Somebody may be looking this very video up right now (the lookup ahead of its turn): wait
+        // for that one and read its answer, instead of asking YouTube twice.
+        return inFlight.withKey(key, stale = stale) {
+            cached(key, request) ?: extract(request, allowHdr, stale).also { resolved ->
+                synchronized(cache) {
+                    cache[key] = resolved
+                    noteChoice(resolved)
+                }
             }
+        }
+    }
+
+    /** The kept answer for [key] while its addresses are still good; an expired one is dropped. */
+    private fun cached(key: String, request: LoadRequest): Resolved? = synchronized(cache) {
+        val hit = cache[key]
+        if (hit != null && SystemClock.elapsedRealtime() < hit.usableUntil) {
+            Log.i(TAG, "${request.videoId}: cached itag ${hit.video.itag}+${hit.audio.itag}")
+            noteChoice(hit)
+            hit
+        } else {
             cache.remove(key)
+            null
         }
-        val resolved = extract(request, allowHdr, stale)
-        synchronized(cache) {
-            cache[key] = resolved
-            noteChoice(resolved)
-        }
-        return resolved
     }
 
     /** Remembers whether [result] plays a player-answer HDR track (read by [invalidate]); under the cache lock. */
